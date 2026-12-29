@@ -283,8 +283,8 @@ export class GameApp {
       } else if (st.mode === 'playing') {
         st.player.hp = st.player.maxHp;
         st.player.invulnTimer = Math.max(st.player.invulnTimer, 0.5);
-        st.player.ultCooldown = Math.min(st.player.ultCooldown, 0.05);
-        st.player.dashCooldown = Math.min(st.player.dashCooldown, 0.05);
+        st.player.ultCooldownTimer = Math.min(st.player.ultCooldownTimer, 0.05);
+        st.player.dashTimer = Math.min(st.player.dashTimer, 0.05);
       } else if (st.mode === 'victory' || st.mode === 'gameover') {
         this.autoTimer += dt;
         if (this.autoTimer >= 1.1) {
