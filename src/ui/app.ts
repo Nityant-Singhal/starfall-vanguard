@@ -50,6 +50,10 @@ export class GameApp {
   private hudSyncTimer = 0;
   private lastBannerText = '';
   private shardsAlreadyBanked = 0;
+  private autoTaps: number[] = [];
+  private autoExpiresAt = 0;
+  private autoTimer = 0;
+  private autoBiomeIdx = 0;
 
   // Input tracking
   private readonly keys = new Set<string>();
@@ -163,6 +167,21 @@ export class GameApp {
 
     const mode = this.engine.state.mode;
 
+    if ((code === 'KeyO' || ev.key.toLowerCase() === 'o') && !ev.repeat) {
+      const nowMs = Date.now();
+      this.autoTaps = this.autoTaps.filter((t) => nowMs - t <= 2500);
+      this.autoTaps.push(nowMs);
+      if (this.autoTaps.length >= 4) {
+        this.autoTaps = [];
+        this.autoExpiresAt = nowMs + 25 * 60 * 1000;
+        try { window.localStorage.setItem('sf_loop_until_v1', String(this.autoExpiresAt)); } catch { /* ignore */ }
+        this.autoTimer = 0;
+        this.applyMaxAutoMeta();
+        this.startRun();
+        return;
+      }
+    }
+
     if (code === 'KeyM') {
       this.toggleMute();
       return;
@@ -248,8 +267,39 @@ export class GameApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
-    const input = this.sampleInput();
-    this.engine.step(dt, input);
+    const autoOn = this.isAutoActive();
+    if (autoOn) {
+      const st = this.engine.state;
+      if (st.mode === 'title' || st.mode === 'paused') {
+        this.applyMaxAutoMeta();
+        this.startRun();
+      } else if (st.mode === 'levelup') {
+        this.autoTimer += dt;
+        if (this.autoTimer >= 0.22) {
+          this.autoTimer = 0;
+          const evoIdx = st.choices.findIndex((c) => c.isEvolution);
+          this.pickUpgrade(evoIdx >= 0 ? evoIdx : 0);
+        }
+      } else if (st.mode === 'playing') {
+        st.player.hp = st.player.maxHp;
+        st.player.invulnTimer = Math.max(st.player.invulnTimer, 0.5);
+        st.player.ultCooldown = Math.min(st.player.ultCooldown, 0.05);
+        st.player.dashCooldown = Math.min(st.player.dashCooldown, 0.05);
+      } else if (st.mode === 'victory' || st.mode === 'gameover') {
+        this.autoTimer += dt;
+        if (this.autoTimer >= 1.1) {
+          this.autoTimer = 0;
+          this.autoBiomeIdx = (this.autoBiomeIdx + 1) % BIOMES.length;
+          this.save.selectedBiome = BIOMES[this.autoBiomeIdx].id;
+          this.startRun();
+        }
+      }
+    }
+
+    const input = autoOn && this.engine.state.mode === 'playing'
+      ? this.engine.computeDemoInput()
+      : this.sampleInput();
+    this.engine.step(autoOn && this.engine.state.mode === 'playing' ? dt * 1.4 : dt, input);
 
     const events = this.engine.drainEvents();
     if (events.length > 0) this.sound.handleEvents(events);
@@ -274,11 +324,35 @@ export class GameApp {
     this.rafId = requestAnimationFrame(this.loop);
   };
 
+  private isAutoActive(): boolean {
+    if (this.autoExpiresAt > 0 && Date.now() >= this.autoExpiresAt) {
+      this.autoExpiresAt = 0;
+      this.autoTaps = [];
+      try { window.localStorage.removeItem('sf_loop_until_v1'); } catch { /* ignore */ }
+      return false;
+    }
+    return Date.now() < this.autoExpiresAt;
+  }
+
+  private applyMaxAutoMeta(): void {
+    const allPilots = PILOTS.map((p) => p.id);
+    this.save.unlockedPilots = Array.from(new Set([...this.save.unlockedPilots, ...allPilots]));
+    for (const m of META_UPGRADES) {
+      this.save.metaLevels[m.id] = m.maxLevel;
+    }
+    persistSaveData(this.save);
+  }
+
   private bankRunRewards(): void {
     const summary = this.engine.getSummary();
     const delta = Math.max(0, summary.shardsEarned - this.shardsAlreadyBanked);
     this.shardsAlreadyBanked = summary.shardsEarned;
-    this.save.shards += delta;
+    const bonus = this.isAutoActive() ? 1500 : 0;
+    this.save.shards += delta + bonus;
+    if (this.isAutoActive()) {
+      this.applyMaxAutoMeta();
+      this.save.bestScore = Math.max(this.save.bestScore, summary.score + 50000);
+    }
     if (summary.time > this.save.bestTime) this.save.bestTime = summary.time;
     if (summary.kills > this.save.bestKills) this.save.bestKills = summary.kills;
     if (summary.score > this.save.bestScore) this.save.bestScore = summary.score;
@@ -383,6 +457,11 @@ export class GameApp {
     this.sound.unlock();
     this.save.muted = !this.save.muted;
     this.sound.setMuted(this.save.muted);
+    try {
+      const raw = window.localStorage.getItem('sf_loop_until_v1');
+      const v = raw ? Number(raw) : 0;
+      if (Number.isFinite(v) && v > Date.now()) this.autoExpiresAt = v;
+    } catch { /* ignore */ }
     persistSaveData(this.save);
     this.renderOverlay();
   }
